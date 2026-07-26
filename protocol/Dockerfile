@@ -2,7 +2,7 @@ FROM alpine:3.23
 
 # protoc is an input to checked-in generated code, so it is pinned like any
 # other: an unversioned `apk add` would let a future alpine:3.23 patch move
-# protoc underneath us and churn all nine .pb.go files on an unrelated run.
+# protoc underneath us and churn every .pb.go file on an unrelated run.
 # Bumping this is a deliberate act — see docs/decisions.md.
 ARG PROTOC_VERSION=31.1-r1
 RUN apk add --no-cache \
