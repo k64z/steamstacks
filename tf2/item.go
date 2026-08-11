@@ -42,6 +42,11 @@ type ItemEquipped struct {
 }
 
 // Account represents a CSOEconGameAccountClient.
+//
+// TrialAccount is proto2 `optional bool trial_account [default = true]`, so
+// the GC omits the field for free-to-play accounts and only sends it for
+// premium ones. decodeAccount therefore starts it at true; see the comment
+// there for why the Go zero value is the wrong starting point.
 type Account struct {
 	AdditionalBackpackSlots       uint32
 	TrialAccount                  bool
@@ -224,7 +229,16 @@ func decodeItemEquipped(b []byte) (ItemEquipped, error) {
 }
 
 func decodeAccount(b []byte) (Account, error) {
-	var a Account
+	// trial_account is proto2 `[default = true]`, and proto2 elides a field
+	// whose value equals its default. So the GC sends field 2 only to say
+	// "false" — an ABSENT field 2 means this IS a free-to-play account.
+	//
+	// Starting from Go's zero value would read every absent field as
+	// trial_account=false and report free accounts as premium, which is the
+	// wrong way round for the one case the flag exists to catch: a free
+	// account cannot trade and has 50 backpack slots, not 300.
+	a := Account{TrialAccount: true}
+
 	for len(b) > 0 {
 		num, wtype, n := protowire.ConsumeTag(b)
 		if n < 0 {

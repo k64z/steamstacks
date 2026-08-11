@@ -28,6 +28,8 @@ const (
 	EMsgChannelEncryptResult           EMsg = 1305
 	EMsgClientFriendMsgIncoming        EMsg = 5427
 	EMsgClientLogon                    EMsg = 5514
+	EMsgClientRequestFreeLicense       EMsg = 5480
+	EMsgClientRequestFreeLicenseResp   EMsg = 5481
 	EMsgClientItemAnnouncements        EMsg = 5576
 	EMsgClientRequestItemAnnouncements EMsg = 5577
 	EMsgClientFriendMsgEchoToSender    EMsg = 5578
@@ -67,6 +69,8 @@ var emsgNames = map[EMsg]string{
 	EMsgChannelEncryptResult:           "ChannelEncryptResult",
 	EMsgClientFriendMsgIncoming:        "ClientFriendMsgIncoming",
 	EMsgClientLogon:                    "ClientLogon",
+	EMsgClientRequestFreeLicense:       "ClientRequestFreeLicense",
+	EMsgClientRequestFreeLicenseResp:   "ClientRequestFreeLicenseResponse",
 	EMsgClientItemAnnouncements:        "ClientItemAnnouncements",
 	EMsgClientRequestItemAnnouncements: "ClientRequestItemAnnouncements",
 	EMsgClientFriendMsgEchoToSender:    "ClientFriendMsgEchoToSender",

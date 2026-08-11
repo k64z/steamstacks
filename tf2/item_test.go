@@ -309,3 +309,43 @@ func TestDecodeAccountTrial(t *testing.T) {
 		t.Errorf("BackpackSlots = %d, want 60 (50+10)", acc.BackpackSlots)
 	}
 }
+
+// trial_account is proto2 [default = true], so the GC omits it for a
+// free-to-play account and sends it only to say false. An absent field 2 must
+// therefore decode as trial, not as premium.
+func TestDecodeAccountTrialDefaultsTrueWhenAbsent(t *testing.T) {
+	var b []byte
+	// field 1: additional_backpack_slots = 0, and no field 2 at all.
+	b = protowire.AppendTag(b, 1, protowire.VarintType)
+	b = protowire.AppendVarint(b, 0)
+
+	acc, err := decodeAccount(b)
+	if err != nil {
+		t.Fatalf("decodeAccount: %v", err)
+	}
+
+	if !acc.TrialAccount {
+		t.Error("TrialAccount = false, want true for an omitted field 2")
+	}
+	if acc.Premium {
+		t.Error("Premium = true, want false for an omitted field 2")
+	}
+	if acc.BackpackSlots != 50 {
+		t.Errorf("BackpackSlots = %d, want 50 (the free-to-play base)", acc.BackpackSlots)
+	}
+}
+
+// An entirely empty CSOEconGameAccountClient is the minimal free account.
+func TestDecodeAccountEmptyIsTrial(t *testing.T) {
+	acc, err := decodeAccount(nil)
+	if err != nil {
+		t.Fatalf("decodeAccount: %v", err)
+	}
+
+	if !acc.TrialAccount {
+		t.Error("TrialAccount = false, want true for an empty message")
+	}
+	if acc.BackpackSlots != 50 {
+		t.Errorf("BackpackSlots = %d, want 50", acc.BackpackSlots)
+	}
+}
