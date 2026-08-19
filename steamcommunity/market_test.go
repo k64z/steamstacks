@@ -902,3 +902,139 @@ func TestGetMarketItemPageDataNoHistory(t *testing.T) {
 		t.Errorf("increment/feeMin = %d/%d, want 100/500", d.PriceIncrement, d.FeeMinimum)
 	}
 }
+
+// TestDecodeOrderbookEnvelope covers both envelopes Steam has shipped on
+// the queryAction route, plus the malformed shapes that must fail rather
+// than decode to a zeroed book. The 2026-08-13 change added an outer
+// "data" wrapper, which the previous fixed-path decode read as a present
+// but empty state.
+func TestDecodeOrderbookEnvelope(t *testing.T) {
+	const state = `{"amtMaxBuyOrder":11,"amtMinSellOrder":13,"eCurrency":1,` +
+		`"cBuyOrders":40,"cSellOrders":20,` +
+		`"rgCompactBuyOrders":[11,4,10,6],"rgCompactSellOrders":[13,2,14,8]}`
+
+	tests := []struct {
+		name    string
+		body    string
+		wantErr string
+		wantBuy int // 0 when an error is expected
+	}{
+		{
+			name:    "legacy flat envelope",
+			body:    `{"success":true,"data":` + state + `}`,
+			wantBuy: 11,
+		},
+		{
+			name:    "wrapped envelope (since 2026-08-13)",
+			body:    `{"data":{"success":true,"data":` + state + `}}`,
+			wantBuy: 11,
+		},
+		{
+			name:    "state at the root, no envelope at all",
+			body:    state,
+			wantBuy: 11,
+		},
+		{
+			name:    "integer success is accepted like a bool",
+			body:    `{"data":{"success":1,"data":` + state + `}}`,
+			wantBuy: 11,
+		},
+		{
+			// A real item with no orders on either side: the keys are
+			// present, so this is the state, and the caller gets a zeroed
+			// book to interpret rather than a fetch error.
+			name:    "empty but well-formed book decodes to zeros",
+			body:    `{"success":true,"data":{"amtMaxBuyOrder":0,"amtMinSellOrder":0,"eCurrency":1,"cBuyOrders":0,"cSellOrders":0,"rgCompactBuyOrders":[],"rgCompactSellOrders":[]}}`,
+			wantBuy: 0,
+		},
+		{
+			name:    "explicit failure",
+			body:    `{"success":false,"data":null}`,
+			wantErr: "orderbook response reports failure",
+		},
+		{
+			name:    "nested explicit failure",
+			body:    `{"data":{"success":false}}`,
+			wantErr: "orderbook response reports failure",
+		},
+		{
+			// The regression guard: an envelope carrying none of the
+			// state's keys must never decode to an all-zero book, because
+			// a caller would price against it instead of skipping.
+			name:    "wrapper with no state anywhere",
+			body:    `{"success":true,"data":{"success":true,"data":{"unrelated":1}}}`,
+			wantErr: "orderbook response missing data",
+		},
+		{
+			name:    "not json",
+			body:    `<!DOCTYPE html><html></html>`,
+			wantErr: "decode orderbook response",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := decodeOrderbookEnvelope([]byte(tt.body))
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("decodeOrderbookEnvelope: want error %q, got state %+v", tt.wantErr, got)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decodeOrderbookEnvelope: %v", err)
+			}
+			if got.AmtMaxBuyOrder != tt.wantBuy {
+				t.Errorf("amtMaxBuyOrder = %d, want %d", got.AmtMaxBuyOrder, tt.wantBuy)
+			}
+			if tt.wantBuy == 0 {
+				return
+			}
+			if got.AmtMinSellOrder != 13 || got.CBuyOrders != 40 || got.CSellOrders != 20 {
+				t.Errorf("unexpected state: %+v", got)
+			}
+			if len(got.RgCompactBuy) != 4 || len(got.RgCompactSell) != 4 {
+				t.Errorf("compact pairs not carried through: %+v", got)
+			}
+		})
+	}
+}
+
+// TestGetMarketItemPageDataWrappedEnvelope proves the whole fetch path —
+// not just the decoder — survives the wrapped envelope, since that is
+// what production actually calls.
+func TestGetMarketItemPageDataWrappedEnvelope(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/market/orderbook":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"success":true,"data":{` +
+				`"amtMaxBuyOrder":21,"amtMinSellOrder":25,"eCurrency":1,` +
+				`"cBuyOrders":300,"cSellOrders":40,` +
+				`"rgCompactBuyOrders":[21,1,20,7],"rgCompactSellOrders":[25,60,26,2]}}}`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := newTestCommunity(t, srv.URL)
+	c.httpClient.Transport = rewriteHostTransport(srv)
+
+	d, err := c.GetMarketItemPageData(context.Background(), 440, "Test Item")
+	if err != nil {
+		t.Fatalf("GetMarketItemPageData: %v", err)
+	}
+	if d.HighestBuyCents != 21 || d.LowestSellCents != 25 {
+		t.Errorf("spread = %d/%d, want 21/25", d.HighestBuyCents, d.LowestSellCents)
+	}
+	if len(d.BuyOrders) != 2 || len(d.SellOrders) != 2 {
+		t.Fatalf("tiers = %d buy / %d sell, want 2/2", len(d.BuyOrders), len(d.SellOrders))
+	}
+	if d.SellOrders[0].PriceCents != 25 || d.SellOrders[0].Count != 60 {
+		t.Errorf("cheapest ask = %+v, want {25 60}", d.SellOrders[0])
+	}
+}

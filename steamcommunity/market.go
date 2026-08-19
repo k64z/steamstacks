@@ -1,6 +1,7 @@
 package steamcommunity
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -989,17 +990,84 @@ func (c *Community) fetchOrderbookQueryAction(ctx context.Context, appID int, ma
 	if resp.StatusCode != http.StatusOK {
 		return nil, steamapi.HTTPStatusError(resp.StatusCode, body)
 	}
-	var envelope struct {
-		Success bool                  `json:"success"`
-		Data    *marketOrderbookState `json:"data"`
+	return decodeOrderbookEnvelope(body)
+}
+
+// maxOrderbookEnvelopeDepth bounds how many nested wrappers
+// decodeOrderbookEnvelope will peel before giving up. Two is all Steam
+// has ever shipped; the extra headroom costs one map decode of an
+// already-small body and buys tolerance for one more re-wrap.
+const maxOrderbookEnvelopeDepth = 4
+
+// orderbookStateKeys are the field names that identify a decoded object
+// as the order-book state itself rather than another envelope around
+// it. Presence — not a non-zero value — is the test, so an item with no
+// orders at any price still decodes to a zeroed state and reaches the
+// caller as one, instead of being mistaken for a wrapper and unwrapped
+// past into a "missing data" error.
+var orderbookStateKeys = [...]string{
+	"amtMaxBuyOrder", "amtMinSellOrder", "cBuyOrders", "cSellOrders",
+	"rgCompactBuyOrders", "rgCompactSellOrders",
+}
+
+// decodeOrderbookEnvelope extracts the order-book state from a
+// queryAction response body. Steam has shipped two envelopes on this
+// route:
+//
+//	{"success":true,"data":{"amtMaxBuyOrder":…}}           (until 2026-08-13)
+//	{"data":{"success":true,"data":{"amtMaxBuyOrder":…}}}  (since)
+//
+// so the state sits at an unpredictable depth and both shapes must
+// decode. Locating it by its own field names rather than by a fixed
+// path is what makes that possible — and is also the guard against the
+// quieter failure: `encoding/json` ignores unknown keys, so unmarshalling
+// a wrapper straight into marketOrderbookState succeeds and yields a
+// fully zeroed book (0/0 spread, no tiers). A caller pricing against
+// that would not skip the item, it would mis-price it. Better to fail
+// loudly here than to hand back a plausible-looking empty book.
+func decodeOrderbookEnvelope(body []byte) (*marketOrderbookState, error) {
+	cur := json.RawMessage(body)
+	for depth := 0; depth < maxOrderbookEnvelopeDepth; depth++ {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(cur, &fields); err != nil {
+			return nil, fmt.Errorf("decode orderbook response: %w", err)
+		}
+		// An explicit falsy success is Steam refusing the query, at
+		// whatever level it appears. Its absence is not an error: the
+		// state-key check below is the real guard, and requiring the
+		// flag would re-break us the day Steam drops or moves it.
+		if raw, ok := fields["success"]; ok && !truthyJSON(raw) {
+			return nil, errors.New("orderbook response reports failure")
+		}
+		for _, k := range orderbookStateKeys {
+			if _, ok := fields[k]; !ok {
+				continue
+			}
+			var st marketOrderbookState
+			if err := json.Unmarshal(cur, &st); err != nil {
+				return nil, fmt.Errorf("decode orderbook state: %w", err)
+			}
+			return &st, nil
+		}
+		next, ok := fields["data"]
+		if !ok || len(next) == 0 {
+			break
+		}
+		cur = next
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("decode orderbook response: %w", err)
+	return nil, errors.New("orderbook response missing data")
+}
+
+// truthyJSON reports whether raw is a JSON scalar Steam uses to mean
+// "ok". This route spells success as a bool, but sibling endpoints in
+// this package spell it 1/0, so accept both rather than turn a flip
+// into an outage.
+func truthyJSON(raw json.RawMessage) bool {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true", "1":
+		return true
 	}
-	if !envelope.Success || envelope.Data == nil {
-		return nil, errors.New("orderbook response missing data")
-	}
-	return envelope.Data, nil
+	return false
 }
 
 // priceHistoryTimeLayout parses the classic /market/pricehistory/
