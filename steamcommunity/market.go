@@ -866,6 +866,12 @@ type MarketItemPageData struct {
 
 	MedianPriceCents int
 	Volume24h        int
+	// HasPriceHistory reports whether the price-history call actually
+	// answered. Without it a caller cannot tell "the median is zero" from
+	// "nobody asked" — and zero is a legal median, so a consumer reading
+	// MedianPriceCents from a book fetched by GetMarketOrderBook (which never
+	// asks) would take an absent figure for a real one.
+	HasPriceHistory bool
 
 	// BuyOrders and SellOrders are the per-price-rung order book.
 	// BuyOrders is sorted highest price first, SellOrders lowest
@@ -915,6 +921,32 @@ func (c *Community) GetMarketItemPageData(ctx context.Context, appID int, market
 	out := &MarketItemPageData{}
 	out.applyOrderbook(ob)
 	_ = c.fillPriceHistoryClassic(ctx, appID, marketHashName, out)
+	finalizeMarketItemPageData(out)
+	return out, nil
+}
+
+// GetMarketOrderBook fetches ONLY the live order book, skipping the
+// price-history call GetMarketItemPageData makes.
+//
+// The two differ in cost, not just in content. GetMarketItemPageData
+// additionally requests the classic /market/pricehistory/ endpoint,
+// which is login-gated and which Steam rate-limits far more
+// aggressively than this route — so a caller that polls many items and
+// does not need MedianPriceCents/Volume24h would otherwise double its
+// request count and hammer an endpoint that answers 429 to anonymous
+// sessions anyway.
+//
+// Currency, PriceIncrement and FeeMinimum are resolved exactly as
+// GetMarketItemPageData resolves them. MedianPriceCents and Volume24h are left
+// zero and HasPriceHistory false — check the flag rather than the figures,
+// since zero is a price a market can genuinely have.
+func (c *Community) GetMarketOrderBook(ctx context.Context, appID int, marketHashName string) (*MarketItemPageData, error) {
+	ob, err := c.fetchOrderbookQueryAction(ctx, appID, marketHashName)
+	if err != nil {
+		return nil, fmt.Errorf("fetch orderbook: %w", err)
+	}
+	out := &MarketItemPageData{}
+	out.applyOrderbook(ob)
 	finalizeMarketItemPageData(out)
 	return out, nil
 }
@@ -1010,6 +1042,20 @@ var orderbookStateKeys = [...]string{
 	"rgCompactBuyOrders", "rgCompactSellOrders",
 }
 
+// ErrMarketItemNotListed is returned when Steam answers an order-book
+// query with an explicit falsy `success` and no other detail.
+//
+// Steam gives no reason code, so this is the only signal available. In
+// practice it is what a market_hash_name with no market listing gets —
+// a misspelling, an item Valve never made marketable, or a name whose
+// derivation is wrong — and it is reported for a well-formed request
+// with HTTP 200, so it cannot be told from a transport failure by
+// status code alone. Callers should treat it as "this item has no
+// order book", not as the endpoint being broken: retrying will not
+// help, and counting it as a fetch failure would blame the source for
+// a name it was handed.
+var ErrMarketItemNotListed = errors.New("steamcommunity: item has no market order book")
+
 // decodeOrderbookEnvelope extracts the order-book state from a
 // queryAction response body. Steam has shipped two envelopes on this
 // route:
@@ -1037,7 +1083,7 @@ func decodeOrderbookEnvelope(body []byte) (*marketOrderbookState, error) {
 		// state-key check below is the real guard, and requiring the
 		// flag would re-break us the day Steam drops or moves it.
 		if raw, ok := fields["success"]; ok && !truthyJSON(raw) {
-			return nil, errors.New("orderbook response reports failure")
+			return nil, ErrMarketItemNotListed
 		}
 		for _, k := range orderbookStateKeys {
 			if _, ok := fields[k]; !ok {
@@ -1142,6 +1188,7 @@ func (c *Community) fillPriceHistoryClassic(ctx context.Context, appID int, mark
 	for i := len(points) - 1; i >= 0 && points[i].ts >= cutoff; i-- {
 		out.Volume24h += points[i].purchases
 	}
+	out.HasPriceHistory = true
 	return nil
 }
 

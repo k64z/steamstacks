@@ -914,10 +914,11 @@ func TestDecodeOrderbookEnvelope(t *testing.T) {
 		`"rgCompactBuyOrders":[11,4,10,6],"rgCompactSellOrders":[13,2,14,8]}`
 
 	tests := []struct {
-		name    string
-		body    string
-		wantErr string
-		wantBuy int // 0 when an error is expected
+		name          string
+		body          string
+		wantErr       string
+		wantNotListed bool // the error must be ErrMarketItemNotListed itself
+		wantBuy       int  // 0 when an error is expected
 	}{
 		{
 			name:    "legacy flat envelope",
@@ -948,14 +949,18 @@ func TestDecodeOrderbookEnvelope(t *testing.T) {
 			wantBuy: 0,
 		},
 		{
-			name:    "explicit failure",
-			body:    `{"success":false,"data":null}`,
-			wantErr: "orderbook response reports failure",
+			name:          "explicit failure",
+			body:          `{"success":false,"data":null}`,
+			wantErr:       "no market order book",
+			wantNotListed: true,
 		},
 		{
-			name:    "nested explicit failure",
-			body:    `{"data":{"success":false}}`,
-			wantErr: "orderbook response reports failure",
+			// The shape Steam actually returns for a name it does not
+			// list: HTTP 200, nested, no reason code.
+			name:          "nested explicit failure",
+			body:          `{"data":{"success":false}}`,
+			wantErr:       "no market order book",
+			wantNotListed: true,
 		},
 		{
 			// The regression guard: an envelope carrying none of the
@@ -981,6 +986,9 @@ func TestDecodeOrderbookEnvelope(t *testing.T) {
 				}
 				if !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				if got := errors.Is(err, ErrMarketItemNotListed); got != tt.wantNotListed {
+					t.Fatalf("errors.Is(err, ErrMarketItemNotListed) = %v, want %v (err = %v)", got, tt.wantNotListed, err)
 				}
 				return
 			}
@@ -1036,5 +1044,77 @@ func TestGetMarketItemPageDataWrappedEnvelope(t *testing.T) {
 	}
 	if d.SellOrders[0].PriceCents != 25 || d.SellOrders[0].Count != 60 {
 		t.Errorf("cheapest ask = %+v, want {25 60}", d.SellOrders[0])
+	}
+}
+
+// TestGetMarketOrderBookSkipsPriceHistory pins the whole reason this
+// method exists beside GetMarketItemPageData: it must not touch
+// /market/pricehistory/, which is login-gated and heavily rate-limited,
+// and which a caller polling many items would otherwise hit once per
+// item forever.
+func TestGetMarketOrderBookSkipsPriceHistory(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != "/market/orderbook" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("x-valve-request-type"); got != "queryAction" {
+			t.Errorf("x-valve-request-type = %q, want queryAction", got)
+		}
+		if got := r.URL.Query().Get("qp"); got != `[440,"Earbuds"]` {
+			t.Errorf("qp = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"success":true,"data":{"amtMaxBuyOrder":11,` +
+			`"amtMinSellOrder":13,"eCurrency":1,"cBuyOrders":40,"cSellOrders":20,` +
+			`"rgCompactBuyOrders":[11,4,10,6],"rgCompactSellOrders":[13,2,14,8]}}}`))
+	}))
+	defer srv.Close()
+
+	c := newTestCommunity(t, srv.URL)
+	c.httpClient.Transport = rewriteHostTransport(srv)
+
+	got, err := c.GetMarketOrderBook(context.Background(), 440, "Earbuds")
+	if err != nil {
+		t.Fatalf("GetMarketOrderBook: %v", err)
+	}
+	if got.HighestBuyCents != 11 || got.LowestSellCents != 13 || got.Currency != 1 {
+		t.Errorf("unexpected book: %+v", got)
+	}
+	if got.BuyOrderCount != 40 || got.SellOrderCount != 20 {
+		t.Errorf("counts not carried: %+v", got)
+	}
+	// Not fetched, and SAID to be not fetched. Zero is a legal median, so the
+	// flag is what a caller must read; asserting only the zeros would pass
+	// just as well against a book that really had traded at zero.
+	if got.HasPriceHistory {
+		t.Error("HasPriceHistory should be false when the history was never fetched")
+	}
+	if got.MedianPriceCents != 0 || got.Volume24h != 0 {
+		t.Errorf("history should be untouched, got median=%d volume=%d", got.MedianPriceCents, got.Volume24h)
+	}
+	if len(paths) != 1 || paths[0] != "/market/orderbook" {
+		t.Errorf("expected exactly one request to /market/orderbook, got %v", paths)
+	}
+}
+
+// TestGetMarketOrderBookNotListed pins that a name Steam does not list
+// surfaces as the sentinel, so a caller can tell "no such market" from
+// "the endpoint is broken" without matching on a message.
+func TestGetMarketOrderBookNotListed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"success":false}}`))
+	}))
+	defer srv.Close()
+
+	c := newTestCommunity(t, srv.URL)
+	c.httpClient.Transport = rewriteHostTransport(srv)
+
+	_, err := c.GetMarketOrderBook(context.Background(), 440, "Not A Real Item")
+	if !errors.Is(err, ErrMarketItemNotListed) {
+		t.Fatalf("err = %v, want ErrMarketItemNotListed", err)
 	}
 }
