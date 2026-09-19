@@ -919,6 +919,7 @@ func TestDecodeOrderbookEnvelope(t *testing.T) {
 		wantErr       string
 		wantNotListed bool // the error must be ErrMarketItemNotListed itself
 		wantBuy       int  // 0 when an error is expected
+		wantSell      int  // 0 = don't check
 	}{
 		{
 			name:    "legacy flat envelope",
@@ -949,6 +950,15 @@ func TestDecodeOrderbookEnvelope(t *testing.T) {
 			wantBuy: 0,
 		},
 		{
+			// Steam spells a missing buy side as null, not 0, on a book
+			// with sells only. encoding/json leaves the int at zero, which
+			// must stay true if the field type ever changes.
+			name:     "no-buy-side book: amtMaxBuyOrder is null (observed 2026-09-18)",
+			body:     `{"data":{"success":true,"data":{"amtMaxBuyOrder":null,"amtMinSellOrder":25,"eCurrency":1,"cBuyOrders":0,"cSellOrders":3,"rgCompactBuyOrders":[],"rgCompactSellOrders":[25,1,27,2]}}}`,
+			wantBuy:  0,
+			wantSell: 25,
+		},
+		{
 			name:          "explicit failure",
 			body:          `{"success":false,"data":null}`,
 			wantErr:       "no market order book",
@@ -968,7 +978,7 @@ func TestDecodeOrderbookEnvelope(t *testing.T) {
 			// a caller would price against it instead of skipping.
 			name:    "wrapper with no state anywhere",
 			body:    `{"success":true,"data":{"success":true,"data":{"unrelated":1}}}`,
-			wantErr: "orderbook response missing data",
+			wantErr: `orderbook response missing data: body={"success":true,"data":{"success":true,"data":{"unrelated":1}}}`,
 		},
 		{
 			name:    "not json",
@@ -997,6 +1007,9 @@ func TestDecodeOrderbookEnvelope(t *testing.T) {
 			}
 			if got.AmtMaxBuyOrder != tt.wantBuy {
 				t.Errorf("amtMaxBuyOrder = %d, want %d", got.AmtMaxBuyOrder, tt.wantBuy)
+			}
+			if tt.wantSell != 0 && got.AmtMinSellOrder != tt.wantSell {
+				t.Errorf("amtMinSellOrder = %d, want %d", got.AmtMinSellOrder, tt.wantSell)
 			}
 			if tt.wantBuy == 0 {
 				return

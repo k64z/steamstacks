@@ -1101,7 +1101,19 @@ func decodeOrderbookEnvelope(body []byte) (*marketOrderbookState, error) {
 		}
 		cur = next
 	}
-	return nil, errors.New("orderbook response missing data")
+	return nil, fmt.Errorf("orderbook response missing data: body=%s", orderbookBodySnippet(body))
+}
+
+// orderbookBodySnippet renders the start of an unrecognised order-book
+// body for an error message, so the next envelope change is visible in
+// the log line itself instead of needing a captured response.
+func orderbookBodySnippet(b []byte) string {
+	const maxLen = 160
+	s := strings.Join(strings.Fields(string(b)), " ")
+	if len(s) > maxLen {
+		return s[:maxLen] + "…"
+	}
+	return s
 }
 
 // truthyJSON reports whether raw is a JSON scalar Steam uses to mean
