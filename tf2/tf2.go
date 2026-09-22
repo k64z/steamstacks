@@ -23,6 +23,7 @@ const (
 	MsgCraft            = 1002
 	MsgCraftResponse    = 1003
 	MsgDelete           = 1004
+	MsgRemoveItemName   = 1030
 	MsgRemoveMakersMark = 1053
 	MsgRemoveGiftedBy   = 2570
 )
@@ -267,6 +268,33 @@ func (c *Client) DeleteItem(ctx context.Context, itemID uint64) error {
 	body := make([]byte, 8)
 	binary.LittleEndian.PutUint64(body, itemID)
 	return c.sendRawMessage(ctx, MsgDelete, body)
+}
+
+// RemoveItemName strips the custom name (Name Tag) from an item via
+// k_EMsgGCRemoveItemName — the GC message behind the in-game "Restore"
+// option. The Name Tag is not returned. The GC echoes an SOUpdate with
+// the attribute gone; OnItemChanged fires with the cleared item.
+func (c *Client) RemoveItemName(ctx context.Context, itemID uint64) error {
+	return c.removeItemName(ctx, itemID, false)
+}
+
+// RemoveItemDescription strips the custom description (Description Tag)
+// from an item — the same GC message as RemoveItemName with the
+// m_bDescription flag set.
+func (c *Client) RemoveItemDescription(ctx context.Context, itemID uint64) error {
+	return c.removeItemName(ctx, itemID, true)
+}
+
+// removeItemName sends MsgGCRemoveItemName_t: raw binary like DeleteItem,
+// 9 packed bytes — LE uint64 item id followed by one byte m_bDescription.
+// Sending it with the proto bit set makes the GC silently drop it.
+func (c *Client) removeItemName(ctx context.Context, itemID uint64, description bool) error {
+	body := make([]byte, 9)
+	binary.LittleEndian.PutUint64(body[:8], itemID)
+	if description {
+		body[8] = 1
+	}
+	return c.sendRawMessage(ctx, MsgRemoveItemName, body)
 }
 
 // sendRawMessage sends a non-protobuf (raw binary) message to the TF2 GC.

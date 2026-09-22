@@ -549,3 +549,76 @@ func (f *fakeTicker) Stop()               {}
 func quietTicker(tc *Client) {
 	tc.newTicker = func(d time.Duration) ticker { return &fakeTicker{ch: make(chan time.Time)} }
 }
+
+// sendRemoveItemName drives one RemoveItemName/RemoveItemDescription call
+// and returns the raw 9-byte GC body, asserting the non-proto framing on
+// the way (same shape as TestCraft, which is the other raw-binary path).
+func sendRemoveItemName(t *testing.T, description bool) []byte {
+	t.Helper()
+
+	mc := &mockConn{writeCh: make(chan []byte, 10)}
+	cm := steamclient.New()
+	cm.SetConn(mc)
+
+	tc := New(cm)
+
+	const itemID uint64 = 987654321
+	var err error
+	if description {
+		err = tc.RemoveItemDescription(context.Background(), itemID)
+	} else {
+		err = tc.RemoveItemName(context.Background(), itemID)
+	}
+	if err != nil {
+		t.Fatalf("remove (description=%v): %v", description, err)
+	}
+
+	raw := <-mc.writeCh
+	if len(raw) < 8 {
+		t.Fatalf("packet too short: %d bytes", len(raw))
+	}
+	emsg := binary.LittleEndian.Uint32(raw[:4])
+	if emsg != uint32(steamclient.EMsgClientToGC)|steamclient.ProtoMask {
+		t.Fatalf("EMsg = %#x, want EMsgClientToGC|ProtoMask", emsg)
+	}
+	hdrLen := binary.LittleEndian.Uint32(raw[4:8])
+
+	var gcClient protocol.CMsgGCClient
+	if err := proto.Unmarshal(raw[8+hdrLen:], &gcClient); err != nil {
+		t.Fatalf("unmarshal CMsgGCClient: %v", err)
+	}
+	if gcClient.GetAppid() != AppID {
+		t.Errorf("AppID = %d, want %d", gcClient.GetAppid(), AppID)
+	}
+	// Raw binary: the msgtype must NOT carry ProtoMask, or the GC drops it.
+	if gcClient.GetMsgtype() != MsgRemoveItemName {
+		t.Errorf("MsgType = %#x, want %#x", gcClient.GetMsgtype(), uint32(MsgRemoveItemName))
+	}
+
+	payload := gcClient.GetPayload()
+	if len(payload) < 18 {
+		t.Fatalf("GC payload too short: %d bytes", len(payload))
+	}
+	gcBody := payload[18:]
+	if len(gcBody) != 9 {
+		t.Fatalf("body = %d bytes, want 9 (uint64 id + bool)", len(gcBody))
+	}
+	if got := binary.LittleEndian.Uint64(gcBody[:8]); got != itemID {
+		t.Errorf("item id = %d, want %d", got, itemID)
+	}
+	return gcBody
+}
+
+func TestRemoveItemName(t *testing.T) {
+	body := sendRemoveItemName(t, false)
+	if body[8] != 0 {
+		t.Errorf("m_bDescription = %d, want 0", body[8])
+	}
+}
+
+func TestRemoveItemDescription(t *testing.T) {
+	body := sendRemoveItemName(t, true)
+	if body[8] != 1 {
+		t.Errorf("m_bDescription = %d, want 1", body[8])
+	}
+}
