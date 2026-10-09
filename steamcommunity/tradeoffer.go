@@ -21,6 +21,10 @@ type SendTradeOfferOptions struct {
 	Message        string                // Optional: message to include (max 128 chars)
 	ItemsToGive    []steamapi.TradeAsset // Items to give
 	ItemsToReceive []steamapi.TradeAsset // Items to receive
+	// CounteredOfferID, when set, sends this offer as a counter to that
+	// received offer: Steam moves it to Countered, and no Token is
+	// needed even for a partner who is not a friend.
+	CounteredOfferID string
 }
 
 // SendTradeOfferResponse contains the response from SendTradeOffer
@@ -137,6 +141,11 @@ func (c *Community) SendTradeOffer(ctx context.Context, opts SendTradeOfferOptio
 	formData.Set("json_tradeoffer", string(tradeJSONBytes))
 	formData.Set("captcha", "")
 	formData.Set("trade_offer_create_params", createParams)
+	if opts.CounteredOfferID != "" {
+		// The Referer stays /tradeoffer/new/: node-steam-tradeoffer-manager
+		// counters with only this field (TradeOffer.counter()).
+		formData.Set("tradeofferid_countered", opts.CounteredOfferID)
+	}
 
 	// Build referer URL
 	refererURL := fmt.Sprintf("https://steamcommunity.com/tradeoffer/new/?partner=%d", partnerAccountID)
