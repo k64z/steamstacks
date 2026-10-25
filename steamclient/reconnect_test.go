@@ -12,6 +12,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// asyncTimeout bounds how long a test waits for something a goroutine should
+// do. It is generous on purpose: a select returns as soon as the event
+// arrives, so a passing test never pays for it, while go test -race running
+// every package at once can delay a goroutine past a tight 1s deadline.
+const asyncTimeout = 5 * time.Second
+
 func TestFireDisconnectCallsHandler(t *testing.T) {
 	got := make(chan *DisconnectEvent, 1)
 	c := New(WithDisconnectHandler(func(evt *DisconnectEvent) {
@@ -30,15 +36,15 @@ func TestFireDisconnectCallsHandler(t *testing.T) {
 		if evt.ServerInitiated {
 			t.Error("ServerInitiated should be false")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("OnDisconnect was not called within 1s")
+	case <-time.After(asyncTimeout):
+		t.Fatalf("OnDisconnect was not called within %v", asyncTimeout)
 	}
 }
 
 func TestFireDisconnectOnlyOnce(t *testing.T) {
 	var count int
 	var mu sync.Mutex
-	done := make(chan struct{})
+	done := make(chan struct{}, 1)
 
 	c := New(WithDisconnectHandler(func(evt *DisconnectEvent) {
 		mu.Lock()
@@ -58,8 +64,8 @@ func TestFireDisconnectOnlyOnce(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("OnDisconnect was not called within 1s")
+	case <-time.After(asyncTimeout):
+		t.Fatalf("OnDisconnect was not called within %v", asyncTimeout)
 	}
 
 	// Give a little time for any extra goroutines to fire (they shouldn't).
@@ -113,8 +119,8 @@ func TestLoggedOffFiresDisconnect(t *testing.T) {
 		if evt.Err != nil {
 			t.Errorf("Err = %v, want nil", evt.Err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("OnDisconnect was not called within 1s")
+	case <-time.After(asyncTimeout):
+		t.Fatalf("OnDisconnect was not called within %v", asyncTimeout)
 	}
 }
 

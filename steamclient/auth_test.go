@@ -38,8 +38,8 @@ func TestExpectJobIDMatches(t *testing.T) {
 		if got != pkt {
 			t.Errorf("got different packet than expected")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("expectJobID did not deliver matching packet within 1s")
+	case <-time.After(asyncTimeout):
+		t.Fatalf("expectJobID did not deliver matching packet within %v", asyncTimeout)
 	}
 }
 
